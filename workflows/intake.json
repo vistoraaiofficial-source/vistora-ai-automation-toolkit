@@ -1,0 +1,55 @@
+{
+  "name": "VistoraAI | Receive verified events",
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "webhookId": "07442853-236d-45ad-aba1-e036539e0924",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vistora-intake",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "name": "Receive verified events",
+      "id": "trigger",
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "Qualify",
+      "id": "qualify",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        290,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Shared by the browser demo, CLI and n8n Code nodes. No external imports.\nconst areas = ['Kondapur','Gachibowli','Kokapet','Madhapur','Tellapur',\n  'Miyapur','Narsingi','Kollur','Financial District','HITEC City','Manikonda'];\n\nfunction qualify(text, previous = {}) {\n  if (typeof text !== 'string' || !text.trim() || text.length > 4096)\n    throw new Error('Expected a message of 1–4096 characters');\n  if (/\\b(stop|unsubscribe|opt out|do not contact|don.t contact)\\b/i.test(text)\n      || previous.stage === 'Stopped')\n    return {stage:'Stopped', reply:null};\n\n  const lead = {...previous};\n  const amounts = [...text.matchAll(/(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*(crores?|cr|lakhs?|lacs?|l)\\b/gi)];\n  const rupees = [...text.matchAll(/(?:₹|INR\\b|Rs\\.?)\\s*(\\d[\\d,]{4,})\\b/gi)];\n  const places = areas.filter(a => new RegExp('\\\\b'+a+'\\\\b','i').test(text));\n  const homes = [...text.matchAll(/\\b([1-9])\\s*bhk\\b|\\b(villa|plot|studio)\\b/gi)];\n  const money = [\n    ...amounts.map(m=>Math.round(Number(m[1]) * (/^c/i.test(m[2]) ? 1e7 : 1e5))),\n    ...rupees.map(m=>Number(m[1].replaceAll(',','')))\n  ];\n  const review = money.length > 1 || places.length > 1 || homes.length > 1 ||\n    money.some(v=>!Number.isSafeInteger(v)||v<=0) ||\n    /\\b(no|not|never|avoid|except|cancel|rent|rental|sell|don't|dont|nahi|mat)\\b|\\d\\s*(?:-|–|to)\\s*\\d/i.test(text) ||\n    previous.stage === 'Review';\n  if (review) return {...lead,stage:'Review',reply:null};\n  if (money.length) lead.budgetINR = money[0];\n  if (places.length) lead.area = places[0];\n  if (homes.length) lead.home = homes[0][1] ? homes[0][1]+' BHK' : homes[0][2].toLowerCase();\n  if (/\\b(?:site visit|visit the property|schedule a visit|book a visit|viewing)\\b/i.test(text))\n    lead.visit = true;\n  const question = !lead.budgetINR ? 'What budget do you have in mind, in lakhs or crores?' :\n    !lead.area ? 'Which locality are you looking at?' :\n    !lead.home ? 'What are you looking for, e.g. 2 BHK, villa or plot?' : null;\n  lead.stage = question ? 'Collecting' : lead.visit ? 'Visit requested' : 'Ready';\n  lead.reply = question || (lead.visit ? 'Thanks! What day and time would suit you for a visit?' :\n    'Thanks for the details. Would you like to arrange a site visit?');\n  return lead;\n}\n\n// Process only text messages. Never echo phone numbers into the result.\nfunction intake(payload) {\n  const events = typeof payload?.text === 'string' ? [payload] :\n    (payload?.entry || []).flatMap(e=>e.changes || [])\n      .flatMap(c=>c.value?.messages || []).filter(m=>m.type==='text')\n      .map(m=>({id:m.id,text:m.text?.body}));\n  const seen = new Set();\n  return events.filter(e=>{\n    if (typeof e.text !== 'string' || !e.text.trim() || e.text.length>4096) return false;\n    if (e.id && seen.has(e.id)) return false;\n    if (e.id) seen.add(e.id);\n    return true;\n  }).map(e=>({id:typeof e.id==='string'?e.id:null,...qualify(e.text)}));\n}\n\nconst inputs = $input.all().map(item=>item.json.body);\nreturn inputs.flatMap(intake).map(json=>({json}));"
+      }
+    }
+  ],
+  "connections": {
+    "Receive verified events": {
+      "main": [
+        [
+          {
+            "node": "Qualify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

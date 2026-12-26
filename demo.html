@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VistoraAI · Enquiry desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5f0;color:#162e29;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1060px,94%);margin:0 auto 3em}header,form,.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{padding:24px 0;border-bottom:1px solid #d5ded9}strong{font-size:21px;letter-spacing:-1px}
+small{font-size:12px;letter-spacing:1px;font-weight:650}i{display:inline-block;background:#11865f;width:10px;height:10px;border-radius:50%}
+h1{font-size:clamp(34px,5vw,56px);letter-spacing:-.055em;margin:32px 0 0}p{margin:4px 0 20px;color:#556861}
+section{display:grid;grid-template-columns:1.55fr 1fr;gap:18px;margin-top:22px}
+article,aside{padding:24px;border-radius:20px;background:white;border:1px solid #e4e7df}
+aside{background:#103c33;color:white}button,input{font:inherit;border-radius:11px;border:1px solid #ccd7d1;background:white;padding:11px 15px;color:inherit}
+button{cursor:pointer;font-size:14px;font-weight:600}button:hover{background:#e0f5e8}
+form button{background:#b3ef98;border-color:transparent;color:#123b2c}input{flex:1;min-width:0}
+#chat{height:310px;overflow:auto;padding:12px 0}#chat div{width:fit-content;max-width:90%;padding:11px 15px;margin:9px 0;background:#f2f4f1;border-radius:16px 16px 16px 3px;overflow-wrap:anywhere}
+#chat .buyer{margin-left:auto;background:#d5f4ce;border-radius:16px 16px 3px 16px}
+h2{font-size:30px;letter-spacing:-1px;color:#c3ffad;margin:14px 0 24px}
+.row{padding:15px 0;border-top:1px solid #416258}.row span{color:#bdd5cb}
+#samples button{margin:4px 5px 3px 0}footer{margin-top:20px;color:#526860;font-size:14px}
+@media(max-width:740px){section{grid-template-columns:1fr}article,aside{padding:16px}#chat{height:220px}}
+</style>
+<main>
+<header><strong>◈ VistoraAI</strong><small><i></i> OFFLINE DEMO</small></header>
+<h1>Property enquiry desk</h1>
+<p>Try a sample buyer or type a message. Replies are previews only.</p>
+<div id="samples"></div>
+<section><article>
+<div class="row" style="border:none;padding:0"><b>Buyer conversation</b><button id="reset">New buyer</button></div>
+<div id="chat" role="log"></div>
+<form><input maxlength="4096" required aria-label="Buyer message" placeholder="Type as the buyer…" autocomplete="off"><button>Send</button></form>
+</article>
+<aside><small>AGENT HANDOFF</small><h2 aria-live="polite"></h2><div id="fields"></div></aside></section>
+<footer>Use fictional data. Reloading clears this session. Supported areas include <span id="places"></span>.</footer>
+</main>
+<script>
+// Shared by the browser demo, CLI and n8n Code nodes. No external imports.
+const areas = ['Kondapur','Gachibowli','Kokapet','Madhapur','Tellapur',
+  'Miyapur','Narsingi','Kollur','Financial District','HITEC City','Manikonda'];
+
+function qualify(text, previous = {}) {
+  if (typeof text !== 'string' || !text.trim() || text.length > 4096)
+    throw new Error('Expected a message of 1–4096 characters');
+  if (/\b(stop|unsubscribe|opt out|do not contact|don.t contact)\b/i.test(text)
+      || previous.stage === 'Stopped')
+    return {stage:'Stopped', reply:null};
+
+  const lead = {...previous};
+  const amounts = [...text.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*(crores?|cr|lakhs?|lacs?|l)\b/gi)];
+  const rupees = [...text.matchAll(/(?:₹|INR\b|Rs\.?)\s*(\d[\d,]{4,})\b/gi)];
+  const places = areas.filter(a => new RegExp('\\b'+a+'\\b','i').test(text));
+  const homes = [...text.matchAll(/\b([1-9])\s*bhk\b|\b(villa|plot|studio)\b/gi)];
+  const money = [
+    ...amounts.map(m=>Math.round(Number(m[1]) * (/^c/i.test(m[2]) ? 1e7 : 1e5))),
+    ...rupees.map(m=>Number(m[1].replaceAll(',','')))
+  ];
+  const review = money.length > 1 || places.length > 1 || homes.length > 1 ||
+    money.some(v=>!Number.isSafeInteger(v)||v<=0) ||
+    /\b(no|not|never|avoid|except|cancel|rent|rental|sell|don't|dont|nahi|mat)\b|\d\s*(?:-|–|to)\s*\d/i.test(text) ||
+    previous.stage === 'Review';
+  if (review) return {...lead,stage:'Review',reply:null};
+  if (money.length) lead.budgetINR = money[0];
+  if (places.length) lead.area = places[0];
+  if (homes.length) lead.home = homes[0][1] ? homes[0][1]+' BHK' : homes[0][2].toLowerCase();
+  if (/\b(?:site visit|visit the property|schedule a visit|book a visit|viewing)\b/i.test(text))
+    lead.visit = true;
+  const question = !lead.budgetINR ? 'What budget do you have in mind, in lakhs or crores?' :
+    !lead.area ? 'Which locality are you looking at?' :
+    !lead.home ? 'What are you looking for, e.g. 2 BHK, villa or plot?' : null;
+  lead.stage = question ? 'Collecting' : lead.visit ? 'Visit requested' : 'Ready';
+  lead.reply = question || (lead.visit ? 'Thanks! What day and time would suit you for a visit?' :
+    'Thanks for the details. Would you like to arrange a site visit?');
+  return lead;
+}
+
+// Process only text messages. Never echo phone numbers into the result.
+function intake(payload) {
+  const events = typeof payload?.text === 'string' ? [payload] :
+    (payload?.entry || []).flatMap(e=>e.changes || [])
+      .flatMap(c=>c.value?.messages || []).filter(m=>m.type==='text')
+      .map(m=>({id:m.id,text:m.text?.body}));
+  const seen = new Set();
+  return events.filter(e=>{
+    if (typeof e.text !== 'string' || !e.text.trim() || e.text.length>4096) return false;
+    if (e.id && seen.has(e.id)) return false;
+    if (e.id) seen.add(e.id);
+    return true;
+  }).map(e=>({id:typeof e.id==='string'?e.id:null,...qualify(e.text)}));
+}
+
+const $=s=>document.querySelector(s);
+let state;
+function bubble(text,buyer=false){
+  const d=document.createElement('div');
+  d.className=buyer?'buyer':'';
+  d.textContent=text;
+  $('#chat').append(d);
+  $('#chat').scrollTop=$('#chat').scrollHeight;
+}
+function paint(){
+  $('h2').textContent=state.stage||'Waiting for buyer';
+  $('#fields').replaceChildren();
+  for(const [label,value] of Object.entries({
+    Budget:state.budgetINR?'₹'+state.budgetINR.toLocaleString('en-IN'):'—',
+    Locality:state.area,Property:state.home,'Site visit':state.visit?'Requested':'—',
+    'Next step':({'Ready':'Agent review','Visit requested':'Check slots','Review':'Read chat','Stopped':'Do not contact'})[state.stage]||'Collect details'
+  })){
+    const row=document.createElement('div');
+    row.className='row';
+    row.innerHTML='<span></span><b></b>';
+    row.firstChild.textContent=label;
+    row.lastChild.textContent=value||'—';
+    $('#fields').append(row);
+  }
+}
+function reset(){
+  state={};$('#chat').replaceChildren();$('input').value='';
+  bubble('Hi! Which property are you looking for?');paint();
+}
+function send(text){
+  if(!text.trim())return;
+  bubble(text,true);state=qualify(text,state);
+  if(state.reply)bubble(state.reply);
+  $('input').value='';paint();
+}
+for(const [label,text] of Object.entries({
+  'Visit request':'3 BHK in Kokapet, ₹1.25 cr. Can I book a site visit?',
+  'Missing budget':'Looking for a 2 BHK in Kondapur',
+  'Two localities':'Villa in Tellapur or Kollur, 95 lakh',
+  'Opt out':'STOP'
+})){
+  const b=document.createElement('button');b.textContent=label;
+  b.onclick=()=>{reset();send(text)};$('#samples').append(b);
+}
+$('form').onsubmit=e=>{e.preventDefault();send($('input').value)};
+$('#reset').onclick=reset;$('#places').textContent=areas.join(', ');
+reset();send('Looking for a 2 BHK in Kondapur');
+</script></html>

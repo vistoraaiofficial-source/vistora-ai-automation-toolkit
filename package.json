@@ -1,0 +1,9 @@
+{
+  "name": "vistora-ai-automation-toolkit",
+  "version": "0.1.0",
+  "license": "MIT",
+  "private": true,
+  "description": "Offline Indian property enquiry intake and n8n routing",
+  "scripts": {"test":"node --test","build":"node build.js"},
+  "engines": {"node":">=20"}
+}
